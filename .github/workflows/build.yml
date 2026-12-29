@@ -1,0 +1,21 @@
+name: Build Atari XEX
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cc65
+        run: sudo apt-get update && sudo apt-get install -y cc65 make
+      - name: Build XEX
+        run: make
+      - name: Upload XEX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: marchewka-xex
+          path: marchewka.xex
