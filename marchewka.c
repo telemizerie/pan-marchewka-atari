@@ -8,21 +8,6 @@
 #define JUMP_VEL -5
 #define MAX_ENEMIES 4
 
-#define CHARSET_RAM  0x6000u  /* wielokrotnosc 1 KB */
-#define PMG_BASE     0x6800u  /* wielokrotnosc 2 KB (single-line) */
-#define PMG_P0       (PMG_BASE + 0x0300u)
-#define PMG_M0       (PMG_BASE + 0x0200u)
-
-enum {
-    SFX_NONE = 0,
-    SFX_JUMP,
-    SFX_PEA,
-    SFX_ONION,
-    SFX_HIT,
-    SFX_HURT,
-    SFX_WIN
-};
-
 typedef struct {
     int x;
     int y;
@@ -43,200 +28,26 @@ static unsigned char onions_left, game_state;
 static int bx, by, bdir;
 static unsigned char bactive;
 
-/* Stan audio POKEY */
-static unsigned char sfx_chan1_id = SFX_NONE;
-static unsigned char sfx_chan1_step = 0;
-static unsigned char sfx_chan1_hold = 0;
-static unsigned char sfx_chan2_timer = 0;
-static unsigned char bgm_idx = 0;
-static unsigned char bgm_tick = 0;
+/* Prosty POKEY SFX */
+static unsigned char sfx_timer = 0;
 
-static const unsigned char bgm_notes[16] = {
-    120, 120, 96, 120, 80, 0, 96, 108,
-    120, 120, 96, 120, 72, 0, 80, 0
-};
+static void sfx_play(unsigned char freq, unsigned char audc, unsigned char frames) {
+    POKE(0xD200, freq);
+    POKE(0xD201, audc);
+    sfx_timer = frames;
+}
 
-/* Bitmapy 8x8 do podmiany w zestawie znakow */
-static const unsigned char glyph_onion[8] = {
-    0x18, 0x3C, 0x7E, 0xFF, 0xFF, 0x7E, 0x3C, 0x18
-};
+static void sfx_update(void) {
+    if (sfx_timer > 0 && --sfx_timer == 0) {
+        POKE(0xD201, 0x00);
+    }
+}
 
-static const unsigned char glyph_brick[8] = {
-    0xFF, 0x91, 0xFF, 0x12, 0xFF, 0x91, 0xFF, 0x00
-};
-
-static const unsigned char glyph_pea[8] = {
-    0x00, 0x00, 0x18, 0x3C, 0x3C, 0x18, 0x00, 0x00
-};
-
-/* Sprite PMG dla Pana Marchewki */
-static const unsigned char pmg_carrot_stand[14] = {
-    0x18, 0x3C, 0x18, 0x3C, 0x7E, 0x7E, 0x7E,
-    0x7E, 0x3C, 0x3C, 0x18, 0x18, 0x08, 0x00
-};
-
-static const unsigned char pmg_carrot_crouch[8] = {
-    0x00, 0x00, 0x3C, 0x7E, 0x7E, 0x3C, 0x18, 0x00
-};
-
+/* Bezpieczna konwersja ASCII -> kod ekranowy Atari (ANTIC 2/0) */
 static unsigned char sc(unsigned char c) {
-    if (c >= 32 && c < 96) return (unsigned char)(c - 32);
+    if (c >= 32 && c <= 95)  return (unsigned char)(c - 32);
+    if (c >= 97 && c <= 122) return (unsigned char)(c - 32); /* male na duze dla czytelnosci */
     return 0;
-}
-
-static void init_charset_and_pmg(void) {
-    memcpy((void *)CHARSET_RAM, (const void *)0xE000u, 1024);
-    memcpy((void *)(CHARSET_RAM + sc('O') * 8u), glyph_onion, 8);
-    memcpy((void *)(CHARSET_RAM + sc('=') * 8u), glyph_brick, 8);
-    memcpy((void *)(CHARSET_RAM + sc('*') * 8u), glyph_pea, 8);
-
-    POKE(756, (unsigned char)(CHARSET_RAM >> 8)); /* CHBAS */
-
-    memset((void *)PMG_BASE, 0, 2048);
-    POKE(0xD407, (unsigned char)(PMG_BASE >> 8)); /* PMBASE */
-    POKE(0xD01D, 0x03); /* GRACTL: gracze + pociski */
-    POKE(559, (unsigned char)(PEEK(559) | 0x3C)); /* SDMCTL */
-
-    POKE(704, 0x28); /* PCOLR0: pomaranczowy */
-    POKE(708, 0xC6); /* groszek */
-}
-
-static void update_pmg(void) {
-    unsigned char i;
-    unsigned char *dst = (unsigned char *)(PMG_P0 + 24u + (unsigned int)(py * 4));
-    const unsigned char *src = crouching ? pmg_carrot_crouch : pmg_carrot_stand;
-    unsigned char rows = crouching ? 8 : 14;
-
-    memset((void *)(PMG_P0 + 24u), 0, 180);
-    memset((void *)(PMG_M0 + 24u), 0, 180);
-
-    if (game_state == 0 && (invuln == 0 || (invuln & 2) == 0)) {
-        for (i = 0; i < rows; ++i) {
-            dst[i] = src[i];
-        }
-        POKE(0xD000, (unsigned char)(48 + px * 4)); /* HPOSP0 */
-    } else {
-        POKE(0xD000, 0);
-    }
-
-    if (bactive && by >= 2 && by < SCR_H) {
-        unsigned char *mdst = (unsigned char *)(PMG_M0 + 24u + (unsigned int)(by * 4));
-        mdst[0] = 0x03;
-        mdst[1] = 0x03;
-        POKE(0xD004, (unsigned char)(48 + bx * 4)); /* HPOSM0 */
-    } else {
-        POKE(0xD004, 0);
-    }
-}
-
-static void pokey_init_audio(void) {
-    POKE(0xD208, 0x00);
-    POKE(0xD201, 0x00);
-    POKE(0xD203, 0x00);
-    POKE(0xD205, 0x00);
-    POKE(0xD207, 0x00);
-    sfx_chan1_id = SFX_NONE;
-    sfx_chan2_timer = 0;
-    bgm_idx = 0;
-    bgm_tick = 0;
-}
-
-static void sfx_trigger(unsigned char id) {
-    if (id == SFX_HURT) {
-        POKE(0xD202, 230);
-        POKE(0xD203, 0x0C);
-        sfx_chan2_timer = 14;
-        return;
-    }
-    sfx_chan1_id = id;
-    sfx_chan1_step = 0;
-    sfx_chan1_hold = 1;
-}
-
-static void audio_update(unsigned char music_on) {
-    if (sfx_chan1_id != SFX_NONE) {
-        if (--sfx_chan1_hold == 0) {
-            switch (sfx_chan1_id) {
-                case SFX_JUMP:
-                    if (sfx_chan1_step < 6) {
-                        POKE(0xD200, (unsigned char)(110 - sfx_chan1_step * 9));
-                        POKE(0xD201, 0xA8);
-                        sfx_chan1_hold = 2;
-                        sfx_chan1_step++;
-                    } else {
-                        POKE(0xD201, 0x00);
-                        sfx_chan1_id = SFX_NONE;
-                    }
-                    break;
-                case SFX_PEA:
-                    if (sfx_chan1_step < 3) {
-                        POKE(0xD200, (unsigned char)(36 + sfx_chan1_step * 12));
-                        POKE(0xD201, 0xA7);
-                        sfx_chan1_hold = 1;
-                        sfx_chan1_step++;
-                    } else {
-                        POKE(0xD201, 0x00);
-                        sfx_chan1_id = SFX_NONE;
-                    }
-                    break;
-                case SFX_ONION:
-                    if (sfx_chan1_step < 2) {
-                        POKE(0xD200, (sfx_chan1_step == 0) ? 64 : 44);
-                        POKE(0xD201, 0xA9);
-                        sfx_chan1_hold = 3;
-                        sfx_chan1_step++;
-                    } else {
-                        POKE(0xD201, 0x00);
-                        sfx_chan1_id = SFX_NONE;
-                    }
-                    break;
-                case SFX_HIT:
-                    if (sfx_chan1_step < 4) {
-                        POKE(0xD200, (unsigned char)(80 + sfx_chan1_step * 25));
-                        POKE(0xD201, 0x88);
-                        sfx_chan1_hold = 2;
-                        sfx_chan1_step++;
-                    } else {
-                        POKE(0xD201, 0x00);
-                        sfx_chan1_id = SFX_NONE;
-                    }
-                    break;
-                case SFX_WIN:
-                    if (sfx_chan1_step < 4) {
-                        static const unsigned char win_f[4] = {96, 80, 64, 48};
-                        POKE(0xD200, win_f[sfx_chan1_step]);
-                        POKE(0xD201, 0xAA);
-                        sfx_chan1_hold = 6;
-                        sfx_chan1_step++;
-                    } else {
-                        POKE(0xD201, 0x00);
-                        sfx_chan1_id = SFX_NONE;
-                    }
-                    break;
-            }
-        }
-    }
-
-    if (sfx_chan2_timer > 0 && --sfx_chan2_timer == 0) {
-        POKE(0xD203, 0x00);
-    }
-
-    if (!music_on) {
-        POKE(0xD205, 0x00);
-        return;
-    }
-
-    if (++bgm_tick >= 9) {
-        unsigned char note = bgm_notes[bgm_idx];
-        bgm_tick = 0;
-        bgm_idx = (unsigned char)((bgm_idx + 1) & 15);
-        if (note == 0) {
-            POKE(0xD205, 0x00);
-        } else {
-            POKE(0xD204, note);
-            POKE(0xD205, 0xA3);
-        }
-    }
 }
 
 static void clear_screen(void) {
@@ -245,7 +56,9 @@ static void clear_screen(void) {
 
 static void draw_text(unsigned char x, unsigned char y, const char *s) {
     unsigned int idx = (unsigned int)y * SCR_W + x;
-    while (*s) screen[idx++] = sc((unsigned char)*s++);
+    while (*s && idx < (unsigned int)SCR_W * SCR_H) {
+        screen[idx++] = sc((unsigned char)*s++);
+    }
 }
 
 static void draw_uint(unsigned char x, unsigned char y, unsigned int val) {
@@ -276,14 +89,18 @@ static void build_level(void) {
     unsigned char x;
     clear_screen();
 
+    /* Podloga */
     for (x = 0; x < SCR_W; ++x) {
         screen[21 * SCR_W + x] = sc('=');
         screen[22 * SCR_W + x] = sc('#');
     }
+
+    /* Platformy */
     for (x = 6; x <= 14; ++x)  screen[17 * SCR_W + x] = sc('=');
     for (x = 20; x <= 29; ++x) screen[14 * SCR_W + x] = sc('=');
     for (x = 12; x <= 21; ++x) screen[10 * SCR_W + x] = sc('=');
 
+    /* Cebule */
     screen[20 * SCR_W + 17] = sc('O');
     screen[16 * SCR_W + 10] = sc('O');
     screen[13 * SCR_W + 25] = sc('O');
@@ -291,6 +108,7 @@ static void build_level(void) {
     screen[20 * SCR_W + 35] = sc('O');
     onions_left = 5;
 
+    /* Wrogowie: 0 = czosnek (c), 1 = por (P) */
     set_enemy(0, 22, 20, -1, 0, 4);
     set_enemy(1, 34, 20, -1, 0, 3);
     set_enemy(2, 26, 13, -1, 1, 6);
@@ -302,7 +120,8 @@ static void reset_game(void) {
     on_ground = 0; crouching = 0; facing = 1;
     invuln = 0; hp = 3; score = 0; game_state = 0;
     bactive = 0; bx = 0; by = 0; bdir = 1;
-    pokey_init_audio();
+    POKE(0xD201, 0x00);
+    sfx_timer = 0;
     build_level();
 }
 
@@ -325,7 +144,7 @@ static void read_input(void) {
     if ((st & 0x01) == 0 && on_ground && !crouching) {
         vy = JUMP_VEL;
         on_ground = 0;
-        sfx_trigger(SFX_JUMP);
+        sfx_play(90, 0xA8, 6);
     }
     if (tr == 0 && !bactive) {
         bactive = 1;
@@ -333,7 +152,7 @@ static void read_input(void) {
         bx = px + bdir;
         by = crouching ? py : (py - 1);
         if (by < 2) by = py;
-        sfx_trigger(SFX_PEA);
+        sfx_play(40, 0xA6, 3);
     }
 }
 
@@ -341,7 +160,7 @@ static void damage_player(void) {
     if (invuln > 0) return;
     if (hp > 0) hp--;
     invuln = 45;
-    sfx_trigger(SFX_HURT);
+    sfx_play(220, 0xAC, 14);
     if (hp == 0) {
         game_state = 2;
     } else {
@@ -376,10 +195,10 @@ static void update_player(void) {
         screen[(unsigned int)py * SCR_W + (unsigned int)px] = 0;
         score += 100;
         if (onions_left > 0) onions_left--;
-        sfx_trigger(SFX_ONION);
+        sfx_play(55, 0xA8, 5);
         if (onions_left == 0) {
             game_state = 1;
-            sfx_trigger(SFX_WIN);
+            sfx_play(35, 0xAA, 20);
         }
     }
 }
@@ -399,7 +218,7 @@ static void update_pea(void) {
             e->alive = 0;
             bactive = 0;
             score += (e->type == 1) ? 250 : 150;
-            sfx_trigger(SFX_HIT);
+            sfx_play(70, 0xA7, 6);
             break;
         }
     }
@@ -427,29 +246,13 @@ static void update_enemies(unsigned char frame) {
 static void render_hud(void) {
     unsigned char x;
     for (x = 0; x < SCR_W; ++x) {
-        screen[x] = sc(' ');
+        screen[x] = 0;
         screen[SCR_W + x] = sc('-');
     }
     draw_text(1, 0, "P.MARCHEWKA");
     draw_text(14, 0, "PKT:"); draw_uint(18, 0, score);
     draw_text(25, 0, "CEB:"); draw_uint(29, 0, onions_left);
     draw_text(33, 0, "HP:");  draw_uint(36, 0, hp);
-}
-
-static void render_dynamic(void) {
-    unsigned char i;
-    render_hud();
-    for (i = 0; i < MAX_ENEMIES; ++i) {
-        Enemy *e = &enemies[i];
-        if (!e->alive) continue;
-        if (e->type == 0) {
-            screen[(unsigned int)e->y * SCR_W + (unsigned int)e->x] = sc('c');
-        } else {
-            if (e->y - 1 >= 2) screen[(unsigned int)(e->y - 1) * SCR_W + (unsigned int)e->x] = sc('p');
-            screen[(unsigned int)e->y * SCR_W + (unsigned int)e->x] = sc('P');
-        }
-    }
-    update_pmg();
 }
 
 static void clear_dynamic(void) {
@@ -462,12 +265,43 @@ static void clear_dynamic(void) {
         }
         screen[(unsigned int)e->y * SCR_W + (unsigned int)e->x] = 0;
     }
+    if (bactive && by >= 2 && by < SCR_H) {
+        screen[(unsigned int)by * SCR_W + (unsigned int)bx] = 0;
+    }
+    if (py >= 2 && py < SCR_H) {
+        screen[(unsigned int)py * SCR_W + (unsigned int)px] = 0;
+    }
+}
+
+static void render_dynamic(void) {
+    unsigned char i;
+    render_hud();
+
+    for (i = 0; i < MAX_ENEMIES; ++i) {
+        Enemy *e = &enemies[i];
+        if (!e->alive) continue;
+        if (e->type == 0) {
+            screen[(unsigned int)e->y * SCR_W + (unsigned int)e->x] = sc('C');
+        } else {
+            if (e->y - 1 >= 2) screen[(unsigned int)(e->y - 1) * SCR_W + (unsigned int)e->x] = sc('P');
+            screen[(unsigned int)e->y * SCR_W + (unsigned int)e->x] = sc('P');
+        }
+    }
+
+    if (bactive && by >= 2 && by < SCR_H) {
+        screen[(unsigned int)by * SCR_W + (unsigned int)bx] = sc('*');
+    }
+
+    if (invuln == 0 || (invuln & 2) == 0) {
+        char hero = crouching ? 'V' : (facing ? 'M' : 'W');
+        screen[(unsigned int)py * SCR_W + (unsigned int)px] = sc(hero);
+    }
 }
 
 static void draw_overlay(const char *title) {
     clear_screen();
     render_hud();
-    draw_text(10, 10, title);
+    draw_text(8, 10, title);
     draw_text(7, 13, "NACISNIJ FIRE ABY ZAGRAC");
 }
 
@@ -475,12 +309,15 @@ int main(void) {
     unsigned char frame;
     unsigned char prev_fire = 1;
 
-    screen = (unsigned char *)PEEKW(88);
-    POKE(710, 0x82);
-    POKE(712, 0x00);
-    POKE(709, 0x0E);
+    /* Uzyj standardowego zestawu znakow ROM OS (bez nadpisywania CHBAS) */
+    POKE(756, 0xE0);
 
-    init_charset_and_pmg();
+    /* Kolory: ciemny niebieski ekran, jasne litery, czarna ramka */
+    POKE(710, 0x84);
+    POKE(709, 0x0E);
+    POKE(712, 0x00);
+
+    screen = (unsigned char *)PEEKW(88);
     reset_game();
 
     while (1) {
@@ -490,7 +327,7 @@ int main(void) {
         while (frame == PEEK(20)) {}
         frame = PEEK(20);
 
-        audio_update(game_state == 0);
+        sfx_update();
 
         if (game_state == 0) {
             clear_dynamic();
