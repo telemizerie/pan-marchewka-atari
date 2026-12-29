@@ -8,12 +8,8 @@
 #define JUMP_VEL -5
 #define MAX_ENEMIES 4
 
-/* Wyrównany bufor na zestaw znaków (1024 B) i PMG (2048 B dla single-line resolution) */
-#pragma bss-name (push, "ZEROPAGE")
-#pragma bss-name (pop)
-
-#define CHARSET_RAM  0x6000u  /* wielokrotność 1 KB */
-#define PMG_BASE     0x6800u  /* wielokrotność 2 KB (single-line) */
+#define CHARSET_RAM  0x6000u  /* wielokrotnosc 1 KB */
+#define PMG_BASE     0x6800u  /* wielokrotnosc 2 KB (single-line) */
 #define PMG_P0       (PMG_BASE + 0x0300u)
 #define PMG_M0       (PMG_BASE + 0x0200u)
 
@@ -60,7 +56,7 @@ static const unsigned char bgm_notes[16] = {
     120, 120, 96, 120, 72, 0, 80, 0
 };
 
-/* Bitmapy 8x8 do podmiany w zestawie znaków */
+/* Bitmapy 8x8 do podmiany w zestawie znakow */
 static const unsigned char glyph_onion[8] = {
     0x18, 0x3C, 0x7E, 0xFF, 0xFF, 0x7E, 0x3C, 0x18
 };
@@ -73,7 +69,7 @@ static const unsigned char glyph_pea[8] = {
     0x00, 0x00, 0x18, 0x3C, 0x3C, 0x18, 0x00, 0x00
 };
 
-/* Sprite PMG dla Pana Marchewki (14 bajtów) */
+/* Sprite PMG dla Pana Marchewki */
 static const unsigned char pmg_carrot_stand[14] = {
     0x18, 0x3C, 0x18, 0x3C, 0x7E, 0x7E, 0x7E,
     0x7E, 0x3C, 0x3C, 0x18, 0x18, 0x08, 0x00
@@ -89,7 +85,6 @@ static unsigned char sc(unsigned char c) {
 }
 
 static void init_charset_and_pmg(void) {
-    /* Kopia ROM charsetu (0xE000) do RAM i podmiana wybranych znaków */
     memcpy((void *)CHARSET_RAM, (const void *)0xE000u, 1024);
     memcpy((void *)(CHARSET_RAM + sc('O') * 8u), glyph_onion, 8);
     memcpy((void *)(CHARSET_RAM + sc('=') * 8u), glyph_brick, 8);
@@ -97,14 +92,13 @@ static void init_charset_and_pmg(void) {
 
     POKE(756, (unsigned char)(CHARSET_RAM >> 8)); /* CHBAS */
 
-    /* Inicjalizacja PMG (single-line) */
     memset((void *)PMG_BASE, 0, 2048);
     POKE(0xD407, (unsigned char)(PMG_BASE >> 8)); /* PMBASE */
     POKE(0xD01D, 0x03); /* GRACTL: gracze + pociski */
-    POKE(559, (unsigned char)(PEEK(559) | 0x3C)); /* SDMCTL: DMA graczy/pocisków + normalny ekran */
+    POKE(559, (unsigned char)(PEEK(559) | 0x3C)); /* SDMCTL */
 
-    POKE(704, 0x28); /* PCOLR0: pomarańczowy (Marchewka) */
-    POKE(708, 0xC6); /* PCOLR4/missile: zielony (groszek) */
+    POKE(704, 0x28); /* PCOLR0: pomaranczowy */
+    POKE(708, 0xC6); /* groszek */
 }
 
 static void update_pmg(void) {
@@ -269,6 +263,15 @@ static void draw_uint(unsigned char x, unsigned char y, unsigned int val) {
     draw_text(x, y, &buf[i + 1]);
 }
 
+static void set_enemy(unsigned char i, int x, int y, int dir, unsigned char type, unsigned char div) {
+    enemies[i].x = x;
+    enemies[i].y = y;
+    enemies[i].dir = dir;
+    enemies[i].type = type;
+    enemies[i].alive = 1;
+    enemies[i].move_div = div;
+}
+
 static void build_level(void) {
     unsigned char x;
     clear_screen();
@@ -288,10 +291,10 @@ static void build_level(void) {
     screen[20 * SCR_W + 35] = sc('O');
     onions_left = 5;
 
-    enemies[0] = (Enemy){22, 20, -1, 0, 1, 4};
-    enemies[1] = (Enemy){34, 20, -1, 0, 1, 3};
-    enemies[2] = (Enemy){26, 13, -1, 1, 1, 6};
-    enemies[3] = (Enemy){18,  9,  1, 1, 1, 7};
+    set_enemy(0, 22, 20, -1, 0, 4);
+    set_enemy(1, 34, 20, -1, 0, 3);
+    set_enemy(2, 26, 13, -1, 1, 6);
+    set_enemy(3, 18,  9,  1, 1, 7);
 }
 
 static void reset_game(void) {
